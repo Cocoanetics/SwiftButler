@@ -20,7 +20,9 @@ let package = Package(
 			targets: ["SwiftButlerCLI"]),
 	],
 	dependencies: [
-		.package(url: "https://github.com/swiftlang/swift-syntax.git", from: "600.0.0"),
+		// SwiftSyntax tools versions bump the major (600, 601, 603, …); consumers
+		// that already pin 603.x (e.g. via SwiftMCP macros) need the wider range.
+		.package(url: "https://github.com/swiftlang/swift-syntax.git", "600.0.0"..<"610.0.0"),
 		// 5.x and 6.x both expose YAMLEncoder used by CodeOverview; consumers
 		// that already pin Yams 6 (e.g. via SwiftPorts) need the wider range.
 		.package(url: "https://github.com/jpsim/Yams.git", "5.0.0"..<"7.0.0"),
