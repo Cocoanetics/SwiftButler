@@ -6,18 +6,39 @@ import SwiftSyntax
 internal class AccessControlRewriter: SyntaxRewriter {
 
 	override func visit(_ node: DeclModifierListSyntax) -> DeclModifierListSyntax {
-		let rewritten = node.map { modifier -> DeclModifierSyntax in
+		// Access level of the declaration itself (ignoring setter-only modifiers like `private(set)`)
+		let baseAccess = node.first { modifier in
+			modifier.detail == nil && Self.accessKeywords.contains(modifier.name.text)
+		}?.name.text
+
+		var rewritten = [DeclModifierSyntax]()
+		var pendingLeadingTrivia = Trivia()
+
+		for modifier in node {
 			var updatedModifier = modifier
 			// Determine if we need to update the keyword
 			if let detail = modifier.detail, detail.detail.text == "set" {
-				// Any *(set) becomes internal (detail dropped)
-				let newName = TokenSyntax(.keyword(.internal),
-					leadingTrivia: modifier.name.leadingTrivia,
-					trailingTrivia: ensureSpacer(modifier.name.trailingTrivia),
-					presence: .present)
-				updatedModifier = modifier
-					.with(\.name, newName)
-					.with(\.detail, nil)
+				if let baseAccess, ["public", "open", "package"].contains(baseAccess) {
+					// Declaration is more visible than internal: keep the setter restricted to internal(set)
+					let newName = TokenSyntax(.keyword(.internal),
+						leadingTrivia: modifier.name.leadingTrivia,
+						trailingTrivia: modifier.name.trailingTrivia,
+						presence: .present)
+					updatedModifier = modifier.with(\.name, newName)
+				} else if baseAccess != nil {
+					// Declaration already has its own access modifier: the setter modifier becomes redundant
+					pendingLeadingTrivia += modifier.leadingTrivia
+					continue
+				} else {
+					// Any *(set) without an access modifier on the declaration becomes internal (detail dropped)
+					let newName = TokenSyntax(.keyword(.internal),
+						leadingTrivia: modifier.name.leadingTrivia,
+						trailingTrivia: ensureSpacer(modifier.name.trailingTrivia),
+						presence: .present)
+					updatedModifier = modifier
+						.with(\.name, newName)
+						.with(\.detail, nil)
+				}
 			} else if modifier.detail == nil,
 					  ["private", "fileprivate"].contains(modifier.name.text) {
 				// Plain private/fileprivate → internal
@@ -27,10 +48,17 @@ internal class AccessControlRewriter: SyntaxRewriter {
 					presence: .present)
 				updatedModifier = modifier.with(\.name, newName)
 			}
-			return updatedModifier
+			if !pendingLeadingTrivia.isEmpty {
+				updatedModifier = updatedModifier.with(\.leadingTrivia, pendingLeadingTrivia + updatedModifier.leadingTrivia)
+				pendingLeadingTrivia = Trivia()
+			}
+			rewritten.append(updatedModifier)
 		}
 		return DeclModifierListSyntax(rewritten)
 	}
+
+	/// Keywords that set the access level of a declaration
+	private static let accessKeywords: Set<String> = ["open", "public", "package", "internal", "fileprivate", "private"]
 
 	/// Guarantee at least a single space in trailing trivia (unless newline already present)
 	internal func ensureSpacer(_ trivia: Trivia) -> Trivia {
