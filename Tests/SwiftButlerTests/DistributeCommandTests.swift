@@ -29,6 +29,41 @@ struct DistributeCommandTests {
 		#expect(secondOutput.contains("func routes()"))
 	}
 
+	@Test("Overlapping directory and file arguments distribute each source once")
+	func overlappingInputs() async throws {
+		let directory = try makeDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let source = directory.appendingPathComponent("Model.swift")
+		try "struct Model {}".write(to: source, atomically: true, encoding: .utf8)
+
+		let command = try DistributeCommand.parse([directory.path, source.path, source.path, directory.path + "/./Model.swift"])
+		#expect(try command.collectSwiftFiles(from: command.paths, recursive: false).count == 1)
+		try await command.run()
+
+		#expect(try FileManager.default.contentsOfDirectory(atPath: directory.path) == ["Model.swift"])
+		#expect(try String(contentsOf: source, encoding: .utf8).contains("struct Model"))
+	}
+
+	@Test("Recursive overlaps and symbolic links identify one source file")
+	func recursiveAndSymlinkInputs() async throws {
+		let directory = try makeDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let nested = directory.appendingPathComponent("nested")
+		try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+		let source = nested.appendingPathComponent("Model.swift")
+		try "struct Model {}".write(to: source, atomically: true, encoding: .utf8)
+		let alias = directory.appendingPathComponent("ZAlias.swift")
+		try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: source)
+		let output = directory.appendingPathComponent("out")
+
+		let command = try DistributeCommand.parse([directory.path, nested.path, source.path, alias.path, "--recursive", "--output", output.path])
+		#expect(try command.collectSwiftFiles(from: command.paths, recursive: true).count == 1)
+		try await command.run()
+
+		#expect(try FileManager.default.contentsOfDirectory(atPath: output.path) == ["Model.swift"])
+		#expect(try String(contentsOf: output.appendingPathComponent("Model.swift"), encoding: .utf8).contains("struct Model"))
+	}
+
 	@Test("Existing files and occupied fallback names are preserved")
 	func existingDestinations() async throws {
 		let directory = try makeDirectory()

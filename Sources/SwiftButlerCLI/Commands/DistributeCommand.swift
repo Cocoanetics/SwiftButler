@@ -156,7 +156,11 @@ struct DistributeCommand: AsyncParsableCommand {
 				print("⚠️  Path not found: \(path)")
 			}
 		}
-		return swiftFiles.sorted()
+		var seenPaths: Set<String> = []
+		return swiftFiles.sorted().filter { filePath in
+			let canonicalPath = URL(fileURLWithPath: filePath).resolvingSymlinksInPath().standardizedFileURL.path
+			return seenPaths.insert(canonicalPath).inserted
+		}
 	}
 
 	internal func compressEmptyLines(_ text: String) -> String {
