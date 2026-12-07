@@ -44,6 +44,10 @@ Options:
 
 Split top-level declarations into separate files, preserving imports.
 
+Existing destination files are preserved. When a generated name is already taken,
+the source filename is appended (for example, `HTTPSSETransport+Extensions+MCPRoutes.swift`),
+followed by a numeric suffix if needed. `--dry-run` previews the same names without writing files.
+
 ```bash
 swift run butler distribute MyFile.swift
 swift run butler distribute Sources/ --recursive --dry-run

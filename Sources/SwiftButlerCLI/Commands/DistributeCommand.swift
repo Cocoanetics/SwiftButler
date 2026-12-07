@@ -39,25 +39,27 @@ struct DistributeCommand: AsyncParsableCommand {
 
 		print("📁 Found \(swiftFiles.count) Swift file(s) to distribute...")
 		let outputDir: URL? = output.map { URL(fileURLWithPath: $0) }
-		if let dir = outputDir {
-			try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+		var reservedPaths: Set<String> = []
+		let distributions = try swiftFiles.map { filePath in
+			let url = URL(fileURLWithPath: filePath)
+			let source = try String(contentsOf: url)
+			let tree = try SyntaxTree(string: source)
+			let result = try CodeDistributor().distributeKeepingFirst(tree: tree, originalFileName: url.lastPathComponent)
+			let targetDir = outputDir ?? url.deletingLastPathComponent()
+			let resolved = resolveFileNames(result: result, originalURL: url, targetDir: targetDir, reservedPaths: &reservedPaths)
+			return (url: url, source: source, result: resolved, targetDir: targetDir)
 		}
 
 		if dryRun {
 			var outputBuffer = ""
-			let filesByFolder = Dictionary(grouping: swiftFiles) { filePath in
-				URL(fileURLWithPath: filePath).deletingLastPathComponent().path
+			let filesByFolder = Dictionary(grouping: distributions) { distribution in
+				distribution.url.deletingLastPathComponent().path
 			}
 			for (folder, files) in filesByFolder.sorted(by: { $0.key < $1.key }) {
 				outputBuffer += "\n📂 \(folder)\n"
 				var outputLines: [(isEdit: Bool, name: String, info: String)] = []
-				for filePath in files.sorted() {
-					let url = URL(fileURLWithPath: filePath)
-					let source = try String(contentsOf: url)
-					let tree = try SyntaxTree(string: source)
-					let distributor = CodeDistributor()
-					let result = try distributor.distributeKeepingFirst(tree: tree, originalFileName: url.lastPathComponent)
-					let targetDir: URL = outputDir ?? url.deletingLastPathComponent()
+				for distribution in files {
+					let (_, source, result, targetDir) = distribution
 					let originalPath = targetDir.appendingPathComponent(result.modifiedOriginalFile?.fileName ?? "(none)").lastPathComponent
 					if let original = result.modifiedOriginalFile {
 						let oldLineCount = source.split(separator: "\n").count
@@ -81,36 +83,38 @@ struct DistributeCommand: AsyncParsableCommand {
 			return
 		}
 
-		for filePath in swiftFiles {
-			let url = URL(fileURLWithPath: filePath)
-			print("\n=== Processing: \(filePath) ===")
-			let source = try String(contentsOf: url)
-			let tree = try SyntaxTree(string: source)
-			let distributor = CodeDistributor()
-			let result = try distributor.distributeKeepingFirst(tree: tree, originalFileName: url.lastPathComponent)
-			let targetDir: URL = outputDir ?? url.deletingLastPathComponent()
+		if let dir = outputDir {
+			try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+		}
+
+		for distribution in distributions {
+			let (url, _, result, targetDir) = distribution
+			print("\n=== Processing: \(url.path) ===")
 
 			if let original = result.modifiedOriginalFile {
-				let originalPath = url
 				let newPath = targetDir.appendingPathComponent(original.fileName)
-				let contentWithNewline = ensureEndsWithNewline(original.content)
-				try contentWithNewline.write(to: newPath, atomically: true, encoding: .utf8)
+				try writeFile(original, to: newPath, originalURL: url)
 				print("  → Wrote \(original.fileName)")
-				if originalPath.lastPathComponent != original.fileName {
-					try? FileManager.default.removeItem(at: originalPath)
-					print("  ⨂ Deleted old file \(originalPath.lastPathComponent)")
-				}
 			}
 
 			for file in result.newFiles {
 				let outPath = targetDir.appendingPathComponent(file.fileName)
-				let contentWithNewline = ensureEndsWithNewline(file.content)
-				try contentWithNewline.write(to: outPath, atomically: true, encoding: .utf8)
+				try writeFile(file, to: outPath, originalURL: url)
 				print("  → Wrote \(file.fileName)")
 			}
 		}
 
 		print("\n✅ Distribution complete.")
+	}
+
+	/// Only an intentional in-place rewrite may replace an existing file.
+	internal func writeFile(_ file: GeneratedFile, to destination: URL, originalURL: URL) throws {
+		let content = ensureEndsWithNewline(file.content)
+		if destination.resolvingSymlinksInPath().standardizedFileURL == originalURL.resolvingSymlinksInPath().standardizedFileURL {
+			try content.write(to: destination, atomically: true, encoding: .utf8)
+		} else {
+			try Data(content.utf8).write(to: destination, options: .withoutOverwriting)
+		}
 	}
 
 	internal func describeDeclarations(in content: String) -> String {
@@ -177,28 +181,33 @@ struct DistributeCommand: AsyncParsableCommand {
 		content.hasSuffix("\n") ? content : content + "\n"
 	}
 
-	internal func hasFileConflicts(result: DistributionResult, originalURL: URL, targetDir: URL) -> Bool {
-		var conflicts: [String] = []
-		let fileManager = FileManager.default
+	/// Reserve names across all inputs, including during a dry run.
+	internal func resolveFileNames(result: DistributionResult, originalURL: URL, targetDir: URL, reservedPaths: inout Set<String>) -> DistributionResult {
+		let sourceURL = originalURL.resolvingSymlinksInPath().standardizedFileURL
+		let sourceName = originalURL.deletingPathExtension().lastPathComponent
 
-		func pathExists(_ fileName: String) -> Bool {
-			fileManager.fileExists(atPath: targetDir.appendingPathComponent(fileName).path)
-		}
-
-		if let original = result.modifiedOriginalFile {
-			let newName = original.fileName
-			if newName != originalURL.lastPathComponent && pathExists(newName) {
-				conflicts.append(newName)
+		func reserve(_ file: GeneratedFile, canReplaceSource: Bool) -> GeneratedFile {
+			let stem = URL(fileURLWithPath: file.fileName).deletingPathExtension().lastPathComponent
+			var name = file.fileName
+			var suffix = 1
+			while true {
+				let destination = targetDir.appendingPathComponent(name).resolvingSymlinksInPath().standardizedFileURL
+				// Be conservative on case-sensitive volumes too, so output remains portable.
+				let key = destination.path.lowercased()
+				let replacesSource = canReplaceSource && destination == sourceURL
+				if !reservedPaths.contains(key) && (replacesSource || !FileManager.default.fileExists(atPath: destination.path)) {
+					reservedPaths.insert(key)
+					return GeneratedFile(fileName: name, content: file.content, imports: file.imports, declarations: file.declarations)
+				}
+				name = suffix == 1 ? "\(stem)+\(sourceName).swift" : "\(stem)+\(sourceName)+\(suffix).swift"
+				suffix += 1
 			}
 		}
 
-		for file in result.newFiles where pathExists(file.fileName) {
-			conflicts.append(file.fileName)
+		let original = result.modifiedOriginalFile.map { reserve($0, canReplaceSource: true) }
+		let newFiles = result.newFiles.sorted { $0.fileName < $1.fileName }.map {
+			reserve($0, canReplaceSource: original == nil)
 		}
-
-		if !conflicts.isEmpty {
-			print("⚠️  File conflict(s) detected: \(conflicts.joined(separator: ", "))")
-		}
-		return !conflicts.isEmpty
+		return DistributionResult(modifiedOriginalFile: original, newFiles: newFiles)
 	}
 }

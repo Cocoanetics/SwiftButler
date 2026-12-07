@@ -55,7 +55,8 @@ let package = Package(
 		.testTarget(
 			name: "SwiftButlerTests",
 			dependencies: [
-				"SwiftButler"
+				"SwiftButler",
+				"SwiftButlerCLI"
 			],
 			path: "Tests/SwiftButlerTests",
 			resources: [
