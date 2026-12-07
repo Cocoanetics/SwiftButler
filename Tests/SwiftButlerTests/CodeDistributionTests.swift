@@ -205,6 +205,33 @@ struct Phase4_CodeDistributionTests {
 		#expect(rewrittenTree.sourceFile.hasError == false)
 	}
 
+	@Test("Preserve trivia when removing the final setter modifier")
+    func distributeDeclarations_finalSetterModifierTrivia() throws {
+		let sourceCode = """
+        struct Model {
+            internal // explanation
+            private(set) var count: Int = 0
+            private // state explanation
+            // Keep this comment too
+            fileprivate(set) var state: Int = 0
+        }
+        """
+
+		let tree = try SyntaxTree(string: sourceCode)
+		let distributor = CodeDistributor()
+		let result = try distributor.distributeKeepingFirst(tree: tree, originalFileName: "TestFile.swift")
+
+		let modelFile = try #require(result.newFiles.first { $0.fileName == "Model.swift" })
+		let content = modelFile.content
+		#expect(content.contains("internal // explanation\n    var count: Int = 0"))
+		#expect(content.contains("internal // state explanation\n    // Keep this comment too\n    var state: Int = 0"))
+		#expect(!content.contains("private(set)"))
+		#expect(!content.contains("fileprivate(set)"))
+
+		let rewrittenTree = try SyntaxTree(string: content)
+		#expect(rewrittenTree.sourceFile.hasError == false)
+	}
+
 	@Test("Handle actors and other declaration types")
     func distributeDeclarations_variousTypes() throws {
 		let sourceCode = """

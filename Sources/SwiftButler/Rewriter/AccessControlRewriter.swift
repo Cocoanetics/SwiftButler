@@ -54,6 +54,11 @@ internal class AccessControlRewriter: SyntaxRewriter {
 			}
 			rewritten.append(updatedModifier)
 		}
+		if !pendingLeadingTrivia.isEmpty, let lastModifier = rewritten.last {
+			// Keep trivia from a removed final modifier before the declaration keyword.
+			rewritten[rewritten.count - 1] = lastModifier.with(\.trailingTrivia,
+				lastModifier.trailingTrivia + pendingLeadingTrivia)
+		}
 		return DeclModifierListSyntax(rewritten)
 	}
 
